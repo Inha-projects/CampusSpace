@@ -1,3 +1,76 @@
 # CampusSpace
 
 Here is the link to the ERD (Entity-Relationship Diagram): https://miro.com/app/board/uXjVEQOyUiw=/?share_link_id=592152125121
+
+## Setup
+
+### 1. Requirements
+
+PostgreSQL must be installed on your computer, and the PostgreSQL server must be **running** before you use any of the commands below (otherwise `psql` fails with `connection to server ... failed`). Check your platform's PostgreSQL documentation to install it and start the service.
+
+### 2. Choose your database settings
+
+Pick the values you want for your database. They are used first to create the role and the database (step 3), then written in `.env` (step 4), so they must be the same in both places.
+
+| Setting | Meaning | Example |
+|---|---|---|
+| `DB_NAME` | database name | `campusspace` |
+| `DB_USER` | role used by the scripts and the application | `campusspace_app` |
+| `DB_PASSWORD` | password of that role | pick your own |
+| `DB_HOST` / `DB_PORT` | where the server runs | `localhost` / `5432` |
+
+### 3. Create the role and the database
+
+Run these as the PostgreSQL admin user (`postgres` on most Linux installs), replacing the values with the ones chosen in step 2:
+
+```bash
+sudo -iu postgres createuser <DB_USER> --pwprompt
+sudo -iu postgres createdb <DB_NAME> -O <DB_USER>
+```
+
+The role owns the database, so it can create and use the tables without being a superuser. The application will connect with this same role.
+
+### 4. Create the `.env`
+
+Copy `.env.example` to `.env` and fill it with the same values:
+
+```
+DB_HOST=localhost
+DB_PORT=5432
+DB_NAME=<DB_NAME>
+DB_USER=<DB_USER>
+DB_PASSWORD=<DB_PASSWORD>
+DB_URL=postgresql://${DB_USER}:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_NAME}
+```
+
+`DB_URL` is built from the other variables, so leave that line as it is. `.env` is git-ignored: never commit it.
+
+### 5. Build the database
+
+Run the SQL **as the role created in step 3** (not as another user), otherwise the tables belong to someone else and the application cannot use them. From the `sql/` folder:
+
+```bash
+cd sql
+set -a; . ../.env; set +a      # load the variables from .env
+psql "$DB_URL" -f run_all.sql
+```
+
+`run_all.sql` includes the other files by relative path, so it must be run from `sql/`. It loads, in this order: `reset.sql` (drops existing tables), `tables.sql`, `constraints.sql`, `seed.sql` (roles and cancellation reasons).
+
+### 6. Load the sample data (optional)
+
+`scripts/populate.py` loads mock data: users, buildings, rooms, time slots and reservations covering the demo scenarios. **It empties the tables (except `role` and `cancellation_reason`) before loading**, so it always restarts from the same state.
+
+```bash
+pip install -r requirements.txt
+python scripts/populate.py     # reads DB_URL from .env
+```
+
+### Browsing the data
+
+```bash
+set -a; . ./.env; set +a
+psql "$DB_URL"
+```
+
+Useful commands inside `psql`: `\dt` (list tables), `\d reservation` (describe a table), `SELECT * FROM room;`, `\q` (quit).
