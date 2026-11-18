@@ -2,3 +2,4 @@ psycopg[binary]
 bcrypt
 python-dotenv
 Flask
+PyJWT

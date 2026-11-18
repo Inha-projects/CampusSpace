@@ -6,7 +6,8 @@ Here is the link to the ERD (Entity-Relationship Diagram): https://miro.com/app/
 
 ### 1. Requirements
 
-PostgreSQL must be installed on your computer, and the PostgreSQL server must be **running** before you use any of the commands below (otherwise `psql` fails with `connection to server ... failed`). Check your platform's PostgreSQL documentation to install it and start the service.
+- **PostgreSQL** must be installed on your computer, and the server must be **running** before you use any of the commands below (otherwise `psql` fails with `connection to server ... failed`). Check your platform's PostgreSQL documentation to install it and start the service.
+- **Python 3** with **pip**, used by the sample-data script (step 6) and the backend API. Check with `python --version` and `python -m pip --version`.
 
 ### 2. Choose your database settings
 
@@ -41,9 +42,10 @@ DB_NAME=<DB_NAME>
 DB_USER=<DB_USER>
 DB_PASSWORD=<DB_PASSWORD>
 DB_URL=postgresql://${DB_USER}:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_NAME}
+JWT_SECRET=<random string>
 ```
 
-`DB_URL` is built from the other variables, so leave that line as it is. `.env` is git-ignored: never commit it.
+`DB_URL` is built from the other variables, so leave that line as it is. `JWT_SECRET` is only needed by the API (any long random string). `.env` is git-ignored: never commit it.
 
 ### 5. Build the database
 
@@ -77,29 +79,17 @@ Useful commands inside `psql`: `\dt` (list tables), `\d reservation` (describe a
 
 ## Backend API
 
-Le backend utilise Python, Flask et PostgreSQL. Il fournit une API REST simple.
-
-### Installation
+The backend is a simple REST API built with Python, Flask and PostgreSQL. Once the database is set up and populated (Setup, steps 1–6), start the server:
 
 ```bash
-python -m pip install -r requirements.txt
-cp .env.example .env
-# remplir les valeurs DB_* et DB_URL dans .env
-```
-
-Lancer la base puis charger les données de démonstration :
-
-```bash
-python scripts/populate.py
 python run.py
 ```
 
-Le serveur démarre sur `http://127.0.0.1:5000`.
+It listens on `http://127.0.0.1:5000`.
 
-### Authentification simplifiée
+### Authentication
 
-Pour tester rapidement, envoyez `X-User-ID: student01` dans les requêtes.
-L'identifiant de démonstration du mot de passe est `demo1234`.
+Log in to get a token, then send it as `Authorization: Bearer <token>` on every other route. Tokens expire after 8 hours. The demo password of every sample account is `demo1234`.
 
 ```http
 POST /api/login
@@ -108,49 +98,65 @@ Content-Type: application/json
 {"user_id":"student01","password":"demo1234"}
 ```
 
-### Endpoints principaux
+The response contains `token`, `user_id`, `full_name` and `role`. Routes marked **admin** require a token of an account with the `admin` role.
 
-- `GET /api/rooms`
-- `GET /api/slots`
-- `GET /api/room/<room_id>/availability?date=2026-11-19`
-- `GET /api/free-rooms?date=2026-11-19&slot_id=1`
-- `GET /api/reservations?mine=true`
-- `POST /api/reservations` avec `{ "room_id": 1, "slot_id": 1, "reservation_date": "2026-11-19", "participants": [] }`
-- `POST /api/reservations/<id>/cancel`
-- `POST /api/reservations/<id>/restore` (administrateur)
-- `POST /api/rooms/<room_id>/closures` avec `{ "closure_date": "2026-11-19", "reason": "Maintenance" }` (administrateur)
+`JWT_SECRET` in `.env` signs the tokens: set it to a random value (command in `.env.example`) and never commit it.
 
-Toutes les créations et modifications font vérifier les règles métier dans une transaction PostgreSQL. Les index partiels empêchent aussi les doubles réservations.
+### Trying the API
 
-### Routes supplémentaires
+```bash
+TOKEN=$(curl -s -X POST http://127.0.0.1:5000/api/login \
+  -H "Content-Type: application/json" \
+  -d '{"user_id":"student01","password":"demo1234"}' | python -c "import sys,json; print(json.load(sys.stdin)['token'])")
 
-Lecture :
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:5000/api/rooms
+```
 
-- `GET /api/roles`
-- `GET /api/users/me`
-- `GET /api/users` (administrateur)
-- `GET /api/buildings`
-- `GET /api/room-types`
-- `GET /api/facilities`
-- `GET /api/cancellation-reasons`
-- `GET /api/closures`
-- `GET /api/rooms/<room_id>/facilities`
-- `GET /api/reservations/<id>/participants`
+### Endpoints
 
-Création/modification :
+All writes check the business rules inside a PostgreSQL transaction, and partial indexes also prevent double bookings.
 
-- `POST /api/users`, `PUT /api/users/<user_id>` (administrateur)
-- `POST /api/departments`, `PUT /api/departments/<department_id>` (administrateur)
-- `POST /api/buildings`, `PUT /api/buildings/<building_id>` (administrateur)
-- `POST /api/room-types`, `PUT /api/room-types/<room_type_id>` (administrateur)
-- `POST /api/facilities`, `PUT /api/facilities/<facility_id>` (administrateur)
-- `POST /api/rooms`, `PUT /api/rooms/<room_id>` (administrateur)
-- `PUT /api/rooms/<room_id>/facilities` (administrateur)
-- `POST /api/slots`, `PUT /api/slots/<slot_id>` (administrateur)
-- `PUT /api/roles/<role_id>` (administrateur)
-- `POST /api/cancellation-reasons` (administrateur)
-- `DELETE /api/closures/<closure_id>` (administrateur)
-- `POST /api/reservations/<id>/participants`
-- `DELETE /api/reservations/<id>/participants/<user_id>`
+**Reservations**
 
-Les routes administratives exigent `X-User-ID` avec le compte ayant le rôle `admin`.
+| Route | Notes |
+|---|---|
+| `GET /api/reservations?mine=true` | |
+| `POST /api/reservations` | body: `{ "room_id": 1, "slot_id": 1, "reservation_date": "2026-11-19", "participants": [] }` |
+| `POST /api/reservations/<id>/cancel` | |
+| `POST /api/reservations/<id>/restore` | admin |
+| `GET /api/reservations/<id>/participants` | |
+| `POST /api/reservations/<id>/participants` | |
+| `DELETE /api/reservations/<id>/participants/<user_id>` | |
+
+**Availability**
+
+| Route | Notes |
+|---|---|
+| `GET /api/slots` | |
+| `GET /api/room/<room_id>/availability?date=2026-11-19` | |
+| `GET /api/free-rooms?date=2026-11-19&slot_id=1` | |
+
+**Rooms and closures**
+
+| Route | Notes |
+|---|---|
+| `GET /api/rooms` | |
+| `GET /api/rooms/<room_id>/facilities` | |
+| `GET /api/closures` | |
+| `POST /api/rooms`, `PUT /api/rooms/<room_id>` | admin |
+| `PUT /api/rooms/<room_id>/facilities` | admin |
+| `POST /api/rooms/<room_id>/closures` | admin, body: `{ "closure_date": "2026-11-19", "reason": "Maintenance" }` |
+| `DELETE /api/closures/<closure_id>` | admin |
+| `POST /api/slots`, `PUT /api/slots/<slot_id>` | admin |
+
+**Reference data**
+
+| Resource | Read | Create / update (admin) |
+|---|---|---|
+| Users | `GET /api/users/me`, `GET /api/users` (admin) | `POST /api/users`, `PUT /api/users/<user_id>` |
+| Roles | `GET /api/roles` | `PUT /api/roles/<role_id>` |
+| Departments | | `POST /api/departments`, `PUT /api/departments/<department_id>` |
+| Buildings | `GET /api/buildings` | `POST /api/buildings`, `PUT /api/buildings/<building_id>` |
+| Room types | `GET /api/room-types` | `POST /api/room-types`, `PUT /api/room-types/<room_type_id>` |
+| Facilities | `GET /api/facilities` | `POST /api/facilities`, `PUT /api/facilities/<facility_id>` |
+| Cancellation reasons | `GET /api/cancellation-reasons` | `POST /api/cancellation-reasons` |

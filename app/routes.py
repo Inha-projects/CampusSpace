@@ -1,12 +1,23 @@
-from datetime import date
+import os
+from datetime import date, datetime, timedelta, timezone
 
 import bcrypt
+import jwt
 from flask import Blueprint, jsonify, request
 from psycopg import IntegrityError
 
 from .db import transaction
 
 api = Blueprint("api", __name__, url_prefix="/api")
+
+TOKEN_LIFETIME = timedelta(hours=8)
+
+
+def jwt_secret():
+    secret = os.environ.get("JWT_SECRET")
+    if not secret:
+        raise RuntimeError("JWT_SECRET is not set in .env")
+    return secret
 
 
 class ApiError(Exception):
@@ -27,14 +38,21 @@ def handle_database_integrity_error(error):
 
 
 def actor():
-    user_id = request.headers.get("X-User-ID")
-    if not user_id:
-        raise ApiError("Missing X-User-ID header", 401)
+    header = request.headers.get("Authorization", "")
+    scheme, _, token = header.partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        raise ApiError("Missing bearer token (log in with POST /api/login)", 401)
+    try:
+        payload = jwt.decode(token, jwt_secret(), algorithms=["HS256"])
+    except jwt.ExpiredSignatureError:
+        raise ApiError("Token expired, log in again", 401)
+    except jwt.InvalidTokenError:
+        raise ApiError("Invalid token", 401)
     with transaction() as (_, cur):
         cur.execute("""SELECT u.user_id, u.full_name, u.is_active,
                               r.label AS role
                        FROM app_user u JOIN role r USING (role_id)
-                       WHERE u.user_id = %s""", (user_id,))
+                       WHERE u.user_id = %s""", (payload["sub"],))
         user = cur.fetchone()
     if not user:
         raise ApiError("Unknown user", 401)
@@ -64,7 +82,11 @@ def login():
         raise ApiError("Invalid credentials", 401)
     if not user["is_active"]:
         raise ApiError("Inactive account", 403)
-    return jsonify(user_id=user["user_id"], full_name=user["full_name"], role=user["role"])
+    token = jwt.encode(
+        {"sub": user["user_id"], "exp": datetime.now(timezone.utc) + TOKEN_LIFETIME},
+        jwt_secret(), algorithm="HS256")
+    return jsonify(token=token, user_id=user["user_id"],
+                   full_name=user["full_name"], role=user["role"])
 
 
 @api.get("/departments")
