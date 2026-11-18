@@ -124,9 +124,9 @@ All writes check the business rules inside a PostgreSQL transaction, and partial
 | `POST /api/reservations` | body: `{ "room_id": 1, "slot_id": 1, "reservation_date": "2026-11-19", "participants": [] }` |
 | `POST /api/reservations/<id>/cancel` | |
 | `POST /api/reservations/<id>/restore` | admin |
-| `GET /api/reservations/<id>/participants` | |
-| `POST /api/reservations/<id>/participants` | |
-| `DELETE /api/reservations/<id>/participants/<user_id>` | |
+| `GET /api/reservations/<id>/participants` | owner, participant or admin |
+| `POST /api/reservations/<id>/participants` | owner or admin, body: `{ "user_id": "student02" }` |
+| `DELETE /api/reservations/<id>/participants/<user_id>` | owner or admin; a participant may remove themself |
 
 **Availability**
 
@@ -143,11 +143,11 @@ All writes check the business rules inside a PostgreSQL transaction, and partial
 | `GET /api/rooms` | |
 | `GET /api/rooms/<room_id>/facilities` | |
 | `GET /api/closures` | |
-| `POST /api/rooms`, `PUT /api/rooms/<room_id>` | admin |
-| `PUT /api/rooms/<room_id>/facilities` | admin |
+| `POST /api/rooms`, `PUT /api/rooms/<room_id>` | admin, body: `building_id`, `room_type_id`, `name`, `capacity`, optional `floor` (`PUT` also accepts `is_active`) |
+| `PUT /api/rooms/<room_id>/facilities` | admin, replaces the list, body: `{ "facilities": [{ "facility_id": 1, "quantity": 2 }] }` |
 | `POST /api/rooms/<room_id>/closures` | admin, body: `{ "closure_date": "2026-11-19", "reason": "Maintenance" }` |
 | `DELETE /api/closures/<closure_id>` | admin |
-| `POST /api/slots`, `PUT /api/slots/<slot_id>` | admin |
+| `POST /api/slots`, `PUT /api/slots/<slot_id>` | admin, body: `{ "start_time": "08:00", "end_time": "09:30" }` |
 
 **Reference data**
 

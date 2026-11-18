@@ -4,7 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 import bcrypt
 import jwt
 from flask import Blueprint, jsonify, request
-from psycopg import IntegrityError
+from psycopg import DataError, IntegrityError
 
 from .db import transaction
 
@@ -676,3 +676,188 @@ def update_role(role_id):
         if not cur.fetchone():
             raise ApiError("Role not found", 404)
     return jsonify(message="Role updated")
+
+
+# Rooms
+
+@api.post("/rooms")
+def create_room():
+    user = actor()
+    require_admin(user)
+    data = request.get_json(silent=True) or {}
+    required = ("building_id", "room_type_id", "name", "capacity")
+    if any(data.get(field) is None for field in required):
+        raise ApiError("building_id, room_type_id, name and capacity are required")
+    try:
+        with transaction() as (_, cur):
+            cur.execute("""INSERT INTO room (building_id, room_type_id, name, floor, capacity)
+                           VALUES (%s,%s,%s,%s,%s) RETURNING room_id""",
+                        (data["building_id"], data["room_type_id"], data["name"],
+                         data.get("floor"), data["capacity"]))
+            room_id = cur.fetchone()["room_id"]
+    except IntegrityError as error:
+        if "room_building_id_name_key" in str(error):
+            raise ApiError("A room with this name already exists in this building", 409)
+        raise ApiError("Invalid building, room type or capacity")
+    return jsonify(room_id=room_id), 201
+
+
+@api.put("/rooms/<int:room_id>")
+def update_room(room_id):
+    user = actor()
+    require_admin(user)
+    data = request.get_json(silent=True) or {}
+    try:
+        with transaction() as (_, cur):
+            cur.execute("""UPDATE room SET
+                           building_id=COALESCE(%s,building_id),
+                           room_type_id=COALESCE(%s,room_type_id),
+                           name=COALESCE(%s,name),
+                           floor=CASE WHEN %s THEN %s ELSE floor END,
+                           capacity=COALESCE(%s,capacity),
+                           is_active=COALESCE(%s,is_active)
+                           WHERE room_id=%s RETURNING room_id""",
+                        (data.get("building_id"), data.get("room_type_id"), data.get("name"),
+                         "floor" in data, data.get("floor"), data.get("capacity"),
+                         data.get("is_active"), room_id))
+            if not cur.fetchone():
+                raise ApiError("Room not found", 404)
+    except IntegrityError as error:
+        if "room_building_id_name_key" in str(error):
+            raise ApiError("A room with this name already exists in this building", 409)
+        raise ApiError("Invalid building, room type or capacity")
+    return jsonify(message="Room updated")
+
+
+@api.get("/rooms/<int:room_id>/facilities")
+def list_room_facilities(room_id):
+    actor()
+    with transaction() as (_, cur):
+        cur.execute("SELECT 1 FROM room WHERE room_id=%s", (room_id,))
+        if not cur.fetchone():
+            raise ApiError("Room not found", 404)
+        cur.execute("""SELECT f.facility_id, f.label, rf.quantity
+                       FROM room_facility rf JOIN facility f USING (facility_id)
+                       WHERE rf.room_id=%s ORDER BY f.label""", (room_id,))
+        return jsonify(cur.fetchall())
+
+
+@api.put("/rooms/<int:room_id>/facilities")
+def set_room_facilities(room_id):
+    """Replaces the whole facility list. Body: {"facilities": [{"facility_id": 1, "quantity": 2}]}"""
+    user = actor()
+    require_admin(user)
+    data = request.get_json(silent=True) or {}
+    items = data.get("facilities")
+    if not isinstance(items, list):
+        raise ApiError("facilities must be a list of {facility_id, quantity}")
+    rows = {}
+    for item in items:
+        if not isinstance(item, dict) or item.get("facility_id") is None:
+            raise ApiError("Each facility needs a facility_id")
+        rows[item["facility_id"]] = item.get("quantity", 1)
+    try:
+        with transaction() as (_, cur):
+            cur.execute("SELECT 1 FROM room WHERE room_id=%s", (room_id,))
+            if not cur.fetchone():
+                raise ApiError("Room not found", 404)
+            cur.execute("DELETE FROM room_facility WHERE room_id=%s", (room_id,))
+            for facility_id, quantity in rows.items():
+                cur.execute("""INSERT INTO room_facility (room_id, facility_id, quantity)
+                               VALUES (%s,%s,%s)""", (room_id, facility_id, quantity))
+    except IntegrityError:
+        raise ApiError("Unknown facility or invalid quantity")
+    return jsonify(message="Room facilities updated")
+
+
+# Time slots
+
+@api.post("/slots")
+def create_slot():
+    user = actor()
+    require_admin(user)
+    data = request.get_json(silent=True) or {}
+    if not data.get("start_time") or not data.get("end_time"):
+        raise ApiError("start_time and end_time are required (HH:MM)")
+    try:
+        with transaction() as (_, cur):
+            cur.execute("""INSERT INTO time_slot (start_time, end_time)
+                           VALUES (%s,%s) RETURNING slot_id""",
+                        (data["start_time"], data["end_time"]))
+            slot_id = cur.fetchone()["slot_id"]
+    except IntegrityError:
+        raise ApiError("A slot with this start time already exists, or end_time is not after start_time", 409)
+    except DataError:
+        raise ApiError("Invalid time; use HH:MM")
+    return jsonify(slot_id=slot_id), 201
+
+
+# Reservation participants
+
+def load_reservation(cur, reservation_id):
+    cur.execute("""SELECT reservation_id, user_id, cancelled_at FROM reservation
+                   WHERE reservation_id=%s""", (reservation_id,))
+    reservation = cur.fetchone()
+    if not reservation:
+        raise ApiError("Reservation not found", 404)
+    return reservation
+
+
+def require_owner_or_admin(user, reservation):
+    if reservation["user_id"] != user["user_id"] and user["role"] != "admin":
+        raise ApiError("Only the owner or an administrator can change participants", 403)
+
+
+@api.get("/reservations/<int:reservation_id>/participants")
+def list_participants(reservation_id):
+    user = actor()
+    with transaction() as (_, cur):
+        reservation = load_reservation(cur, reservation_id)
+        cur.execute("""SELECT 1 FROM reservation_participant
+                       WHERE reservation_id=%s AND user_id=%s""",
+                    (reservation_id, user["user_id"]))
+        is_participant = cur.fetchone() is not None
+        if (reservation["user_id"] != user["user_id"] and not is_participant
+                and user["role"] != "admin"):
+            raise ApiError("Access denied", 403)
+        cur.execute("""SELECT u.user_id, u.full_name
+                       FROM reservation_participant p JOIN app_user u USING (user_id)
+                       WHERE p.reservation_id=%s ORDER BY u.full_name""", (reservation_id,))
+        return jsonify(cur.fetchall())
+
+
+@api.post("/reservations/<int:reservation_id>/participants")
+def add_participant(reservation_id):
+    user = actor()
+    data = request.get_json(silent=True) or {}
+    participant_id = data.get("user_id")
+    if not participant_id:
+        raise ApiError("user_id is required")
+    try:
+        with transaction() as (_, cur):
+            reservation = load_reservation(cur, reservation_id)
+            require_owner_or_admin(user, reservation)
+            if reservation["cancelled_at"] is not None:
+                raise ApiError("The reservation is cancelled")
+            cur.execute("""INSERT INTO reservation_participant (reservation_id, user_id)
+                           VALUES (%s,%s)""", (reservation_id, participant_id))
+    except IntegrityError as error:
+        if "reservation_participant_pkey" in str(error):
+            raise ApiError("Already a participant", 409)
+        raise ApiError("Unknown user", 404)
+    return jsonify(message="Participant added"), 201
+
+
+@api.delete("/reservations/<int:reservation_id>/participants/<participant_id>")
+def remove_participant(reservation_id, participant_id):
+    user = actor()
+    with transaction() as (_, cur):
+        reservation = load_reservation(cur, reservation_id)
+        if participant_id != user["user_id"]:  # anyone may leave a reservation
+            require_owner_or_admin(user, reservation)
+        cur.execute("""DELETE FROM reservation_participant
+                       WHERE reservation_id=%s AND user_id=%s RETURNING user_id""",
+                    (reservation_id, participant_id))
+        if not cur.fetchone():
+            raise ApiError("Participant not found", 404)
+    return jsonify(message="Participant removed")
