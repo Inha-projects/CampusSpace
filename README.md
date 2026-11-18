@@ -74,3 +74,50 @@ psql "$DB_URL"
 ```
 
 Useful commands inside `psql`: `\dt` (list tables), `\d reservation` (describe a table), `SELECT * FROM room;`, `\q` (quit).
+
+## Backend API
+
+Le backend utilise Python, Flask et PostgreSQL. Il fournit une API REST simple.
+
+### Installation
+
+```bash
+python -m pip install -r requirements.txt
+cp .env.example .env
+# remplir les valeurs DB_* et DB_URL dans .env
+```
+
+Lancer la base puis charger les données de démonstration :
+
+```bash
+python scripts/populate.py
+python run.py
+```
+
+Le serveur démarre sur `http://127.0.0.1:5000`.
+
+### Authentification simplifiée
+
+Pour tester rapidement, envoyez `X-User-ID: student01` dans les requêtes.
+L'identifiant de démonstration du mot de passe est `demo1234`.
+
+```http
+POST /api/login
+Content-Type: application/json
+
+{"user_id":"student01","password":"demo1234"}
+```
+
+### Endpoints principaux
+
+- `GET /api/rooms`
+- `GET /api/slots`
+- `GET /api/room/<room_id>/availability?date=2026-11-19`
+- `GET /api/free-rooms?date=2026-11-19&slot_id=1`
+- `GET /api/reservations?mine=true`
+- `POST /api/reservations` avec `{ "room_id": 1, "slot_id": 1, "reservation_date": "2026-11-19", "participants": [] }`
+- `POST /api/reservations/<id>/cancel`
+- `POST /api/reservations/<id>/restore` (administrateur)
+- `POST /api/rooms/<room_id>/closures` avec `{ "closure_date": "2026-11-19", "reason": "Maintenance" }` (administrateur)
+
+Toutes les créations et modifications font vérifier les règles métier dans une transaction PostgreSQL. Les index partiels empêchent aussi les doubles réservations.
