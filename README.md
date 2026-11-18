@@ -121,3 +121,36 @@ Content-Type: application/json
 - `POST /api/rooms/<room_id>/closures` avec `{ "closure_date": "2026-11-19", "reason": "Maintenance" }` (administrateur)
 
 Toutes les créations et modifications font vérifier les règles métier dans une transaction PostgreSQL. Les index partiels empêchent aussi les doubles réservations.
+
+### Routes supplémentaires
+
+Lecture :
+
+- `GET /api/roles`
+- `GET /api/users/me`
+- `GET /api/users` (administrateur)
+- `GET /api/buildings`
+- `GET /api/room-types`
+- `GET /api/facilities`
+- `GET /api/cancellation-reasons`
+- `GET /api/closures`
+- `GET /api/rooms/<room_id>/facilities`
+- `GET /api/reservations/<id>/participants`
+
+Création/modification :
+
+- `POST /api/users`, `PUT /api/users/<user_id>` (administrateur)
+- `POST /api/departments`, `PUT /api/departments/<department_id>` (administrateur)
+- `POST /api/buildings`, `PUT /api/buildings/<building_id>` (administrateur)
+- `POST /api/room-types`, `PUT /api/room-types/<room_type_id>` (administrateur)
+- `POST /api/facilities`, `PUT /api/facilities/<facility_id>` (administrateur)
+- `POST /api/rooms`, `PUT /api/rooms/<room_id>` (administrateur)
+- `PUT /api/rooms/<room_id>/facilities` (administrateur)
+- `POST /api/slots`, `PUT /api/slots/<slot_id>` (administrateur)
+- `PUT /api/roles/<role_id>` (administrateur)
+- `POST /api/cancellation-reasons` (administrateur)
+- `DELETE /api/closures/<closure_id>` (administrateur)
+- `POST /api/reservations/<id>/participants`
+- `DELETE /api/reservations/<id>/participants/<user_id>`
+
+Les routes administratives exigent `X-User-ID` avec le compte ayant le rôle `admin`.

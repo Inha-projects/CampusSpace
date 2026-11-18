@@ -21,6 +21,11 @@ def handle_api_error(error):
     return jsonify(error=error.message), error.status
 
 
+@api.errorhandler(IntegrityError)
+def handle_database_integrity_error(error):
+    return jsonify(error="Duplicate or invalid database value", detail=str(error)), 409
+
+
 def actor():
     user_id = request.headers.get("X-User-ID")
     if not user_id:
@@ -335,3 +340,317 @@ def close_room(room_id):
                          AND cancelled_at IS NULL""",
                     (user["user_id"], reason_id, room_id, closure_date))
     return jsonify(message="Room closed and affected reservations cancelled")
+
+
+# Reference data
+
+@api.get("/roles")
+def roles():
+    actor()
+    with transaction() as (_, cur):
+        cur.execute("SELECT role_id, label, max_active_reservations FROM role ORDER BY role_id")
+        return jsonify(cur.fetchall())
+
+
+@api.get("/buildings")
+def buildings():
+    actor()
+    with transaction() as (_, cur):
+        cur.execute("SELECT * FROM building ORDER BY name")
+        return jsonify(cur.fetchall())
+
+
+@api.get("/room-types")
+def room_types():
+    actor()
+    with transaction() as (_, cur):
+        cur.execute("SELECT * FROM room_type ORDER BY label")
+        return jsonify(cur.fetchall())
+
+
+@api.get("/facilities")
+def facilities():
+    actor()
+    with transaction() as (_, cur):
+        cur.execute("SELECT * FROM facility ORDER BY label")
+        return jsonify(cur.fetchall())
+
+
+@api.get("/cancellation-reasons")
+def cancellation_reasons():
+    actor()
+    with transaction() as (_, cur):
+        cur.execute("SELECT * FROM cancellation_reason ORDER BY label")
+        return jsonify(cur.fetchall())
+
+
+@api.get("/closures")
+def closures():
+    actor()
+    with transaction() as (_, cur):
+        cur.execute("""SELECT c.closure_id, c.room_id, r.name AS room_name,
+                              b.name AS building_name, c.closure_date, c.reason
+                       FROM room_closure c
+                       JOIN room r USING (room_id)
+                       JOIN building b USING (building_id)
+                       ORDER BY c.closure_date DESC, b.name, r.name""")
+        return jsonify(cur.fetchall())
+
+
+@api.delete("/closures/<int:closure_id>")
+def delete_closure(closure_id):
+    user = actor()
+    require_admin(user)
+    with transaction() as (_, cur):
+        cur.execute("DELETE FROM room_closure WHERE closure_id=%s RETURNING closure_id",
+                    (closure_id,))
+        deleted = cur.fetchone()
+        if not deleted:
+            raise ApiError("Closure not found", 404)
+    return jsonify(message="Closure removed")
+
+
+# Users
+
+@api.get("/users/me")
+def current_user():
+    user = actor()
+    with transaction() as (_, cur):
+        cur.execute("""SELECT u.user_id, u.full_name, u.email, u.role_id,
+                              r.label AS role, u.department_id, d.name AS department,
+                              u.is_active
+                       FROM app_user u JOIN role r USING (role_id)
+                       LEFT JOIN department d USING (department_id)
+                       WHERE u.user_id=%s""", (user["user_id"],))
+        return jsonify(cur.fetchone())
+
+
+@api.get("/users")
+def users():
+    user = actor()
+    require_admin(user)
+    with transaction() as (_, cur):
+        cur.execute("""SELECT u.user_id, u.full_name, u.email, u.role_id,
+                              r.label AS role, u.department_id, d.name AS department,
+                              u.is_active
+                       FROM app_user u JOIN role r USING (role_id)
+                       LEFT JOIN department d USING (department_id)
+                       ORDER BY u.user_id""")
+        return jsonify(cur.fetchall())
+
+
+@api.post("/users")
+def create_user():
+    admin = actor()
+    require_admin(admin)
+    data = request.get_json(silent=True) or {}
+    required = ("user_id", "full_name", "email", "password", "role_id")
+    if any(not data.get(key) for key in required):
+        raise ApiError("user_id, full_name, email, password and role_id are required")
+
+    password_hash = bcrypt.hashpw(data["password"].encode(), bcrypt.gensalt()).decode()
+    with transaction() as (_, cur):
+        cur.execute("""INSERT INTO app_user
+                       (user_id, full_name, email, password_hash, role_id,
+                        department_id, is_active)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s)""",
+                    (data["user_id"], data["full_name"], data["email"], password_hash,
+                     data["role_id"], data.get("department_id"),
+                     data.get("is_active", True)))
+    return jsonify(user_id=data["user_id"]), 201
+
+
+@api.put("/users/<user_id>")
+def update_user(user_id):
+    admin = actor()
+    require_admin(admin)
+    data = request.get_json(silent=True) or {}
+    with transaction() as (_, cur):
+        cur.execute("SELECT user_id FROM app_user WHERE user_id=%s", (user_id,))
+        if not cur.fetchone():
+            raise ApiError("User not found", 404)
+
+        password_hash = None
+        if data.get("password"):
+            password_hash = bcrypt.hashpw(data["password"].encode(), bcrypt.gensalt()).decode()
+
+        cur.execute("""UPDATE app_user SET
+                       full_name=COALESCE(%s, full_name),
+                       email=COALESCE(%s, email),
+                       password_hash=COALESCE(%s, password_hash),
+                       role_id=COALESCE(%s, role_id),
+                       department_id=CASE WHEN %s THEN %s ELSE department_id END,
+                       is_active=COALESCE(%s, is_active)
+                       WHERE user_id=%s""",
+                    (data.get("full_name"), data.get("email"), password_hash,
+                     data.get("role_id"), "department_id" in data,
+                     data.get("department_id"), data.get("is_active"), user_id))
+    return jsonify(message="User updated")
+
+
+# Departments and lookup tables
+
+@api.post("/departments")
+def create_department():
+    user = actor()
+    require_admin(user)
+    data = request.get_json(silent=True) or {}
+    if not data.get("name"):
+        raise ApiError("name is required")
+    with transaction() as (_, cur):
+        cur.execute("INSERT INTO department (name) VALUES (%s) RETURNING department_id",
+                    (data["name"],))
+        department_id = cur.fetchone()["department_id"]
+    return jsonify(department_id=department_id), 201
+
+
+@api.put("/departments/<int:department_id>")
+def update_department(department_id):
+    user = actor()
+    require_admin(user)
+    data = request.get_json(silent=True) or {}
+    if not data.get("name"):
+        raise ApiError("name is required")
+    with transaction() as (_, cur):
+        cur.execute("UPDATE department SET name=%s WHERE department_id=%s RETURNING department_id",
+                    (data["name"], department_id))
+        if not cur.fetchone():
+            raise ApiError("Department not found", 404)
+    return jsonify(message="Department updated")
+
+
+@api.post("/buildings")
+def create_building():
+    user = actor()
+    require_admin(user)
+    data = request.get_json(silent=True) or {}
+    if not data.get("name"):
+        raise ApiError("name is required")
+    with transaction() as (_, cur):
+        cur.execute("INSERT INTO building (name,address) VALUES (%s,%s) RETURNING building_id",
+                    (data["name"], data.get("address")))
+        building_id = cur.fetchone()["building_id"]
+    return jsonify(building_id=building_id), 201
+
+
+@api.put("/buildings/<int:building_id>")
+def update_building(building_id):
+    user = actor()
+    require_admin(user)
+    data = request.get_json(silent=True) or {}
+    with transaction() as (_, cur):
+        cur.execute("""UPDATE building SET
+                       name=COALESCE(%s,name), address=COALESCE(%s,address)
+                       WHERE building_id=%s RETURNING building_id""",
+                    (data.get("name"), data.get("address"), building_id))
+        if not cur.fetchone():
+            raise ApiError("Building not found", 404)
+    return jsonify(message="Building updated")
+
+
+@api.post("/room-types")
+def create_room_type():
+    user = actor()
+    require_admin(user)
+    data = request.get_json(silent=True) or {}
+    if not data.get("label"):
+        raise ApiError("label is required")
+    with transaction() as (_, cur):
+        cur.execute("INSERT INTO room_type (label) VALUES (%s) RETURNING room_type_id",
+                    (data["label"],))
+        room_type_id = cur.fetchone()["room_type_id"]
+    return jsonify(room_type_id=room_type_id), 201
+
+
+@api.put("/room-types/<int:room_type_id>")
+def update_room_type(room_type_id):
+    user = actor()
+    require_admin(user)
+    data = request.get_json(silent=True) or {}
+    if not data.get("label"):
+        raise ApiError("label is required")
+    with transaction() as (_, cur):
+        cur.execute("UPDATE room_type SET label=%s WHERE room_type_id=%s RETURNING room_type_id",
+                    (data["label"], room_type_id))
+        if not cur.fetchone():
+            raise ApiError("Room type not found", 404)
+    return jsonify(message="Room type updated")
+
+
+@api.post("/facilities")
+def create_facility():
+    user = actor()
+    require_admin(user)
+    data = request.get_json(silent=True) or {}
+    if not data.get("label"):
+        raise ApiError("label is required")
+    with transaction() as (_, cur):
+        cur.execute("INSERT INTO facility (label) VALUES (%s) RETURNING facility_id",
+                    (data["label"],))
+        facility_id = cur.fetchone()["facility_id"]
+    return jsonify(facility_id=facility_id), 201
+
+
+@api.put("/facilities/<int:facility_id>")
+def update_facility(facility_id):
+    user = actor()
+    require_admin(user)
+    data = request.get_json(silent=True) or {}
+    if not data.get("label"):
+        raise ApiError("label is required")
+    with transaction() as (_, cur):
+        cur.execute("UPDATE facility SET label=%s WHERE facility_id=%s RETURNING facility_id",
+                    (data["label"], facility_id))
+        if not cur.fetchone():
+            raise ApiError("Facility not found", 404)
+    return jsonify(message="Facility updated")
+
+
+@api.post("/cancellation-reasons")
+def create_cancellation_reason():
+    user = actor()
+    require_admin(user)
+    data = request.get_json(silent=True) or {}
+    if not data.get("label"):
+        raise ApiError("label is required")
+    with transaction() as (_, cur):
+        cur.execute("INSERT INTO cancellation_reason (label) VALUES (%s) RETURNING reason_id",
+                    (data["label"],))
+        reason_id = cur.fetchone()["reason_id"]
+    return jsonify(reason_id=reason_id), 201
+
+
+@api.put("/slots/<int:slot_id>")
+def update_slot(slot_id):
+    user = actor()
+    require_admin(user)
+    data = request.get_json(silent=True) or {}
+    with transaction() as (_, cur):
+        cur.execute("""UPDATE time_slot SET
+                       start_time=COALESCE(%s,start_time),
+                       end_time=COALESCE(%s,end_time)
+                       WHERE slot_id=%s RETURNING slot_id""",
+                    (data.get("start_time"), data.get("end_time"), slot_id))
+        if not cur.fetchone():
+            raise ApiError("Time slot not found", 404)
+    return jsonify(message="Time slot updated")
+
+
+@api.put("/roles/<int:role_id>")
+def update_role(role_id):
+    user = actor()
+    require_admin(user)
+    data = request.get_json(silent=True) or {}
+    with transaction() as (_, cur):
+        cur.execute("""UPDATE role SET
+                       label=COALESCE(%s,label),
+                       max_active_reservations=CASE
+                           WHEN %s THEN %s
+                           ELSE max_active_reservations
+                       END
+                       WHERE role_id=%s RETURNING role_id""",
+                    (data.get("label"), "max_active_reservations" in data,
+                     data.get("max_active_reservations"), role_id))
+        if not cur.fetchone():
+            raise ApiError("Role not found", 404)
+    return jsonify(message="Role updated")
