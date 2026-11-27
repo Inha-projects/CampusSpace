@@ -85,7 +85,38 @@ The backend is a simple REST API built with Python, Flask and PostgreSQL. Once t
 python run.py
 ```
 
-It listens on `http://127.0.0.1:5000`.
+It listens on `http://127.0.0.1:5000`. On macOS, port 5000 is often taken by AirPlay Receiver; pick another port with `PORT=5050 python run.py`.
+
+## Web interface
+
+The same server also serves the front end: open `http://127.0.0.1:5000/` (or the port you chose) in a browser and sign in with a demo account (password `demo1234`). Clicking a demo ID on the login page signs in directly.
+
+It is plain HTML, CSS and JavaScript modules in `app/static/` (no build step, no npm). It only talks to the REST API below.
+
+| Page | Who | What it does |
+|---|---|---|
+| Find a room | everyone | Availability grid (rooms × hourly slots) for a date, with building / type / capacity filters. Click a free hour to book, optionally inviting participants by user ID |
+| My bookings | everyone | Upcoming, past and cancelled bookings; cancel, see and manage participants |
+| Usage | admin | Bookings per room, per user (with role limits), busiest hours, cancellations by reason |
+| Reservations | admin | Every reservation, searchable; cancel with a reason, or restore a cancelled one |
+| Rooms | admin | Create and edit rooms, set their equipment, activate / deactivate, close a room for a day |
+| Closures | admin | Planned closures; close a room or reopen it |
+| Users | admin | Create and edit accounts, reset passwords, activate / deactivate |
+| Reference data | admin | Buildings, room types, equipment, departments, time slots, role limits, cancellation reasons |
+
+The top bar shows how many active bookings you have against your role's limit. Admin pages are grouped under **Administration**.
+
+```
+app/static/
+├── index.html
+├── css/style.css
+└── js/
+    ├── main.js            router, layout, login
+    ├── api.js             fetch wrapper, token storage
+    ├── store.js           cached reference data
+    ├── ui.js              modals, toasts, date formatting
+    └── views/             one file per page (+ actions.js: shared cancel / participants dialogs)
+```
 
 ### Authentication
 
